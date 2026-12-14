@@ -91,6 +91,46 @@ func (r *PostgresRepository) TransferMoney(
 	}
 	var txn domain.Transaction
 	defer tx.Rollback(ctx)
+
+	//Determining the Lock Order. This helps to prevent deadlocks
+	firstID, secondID := fromID, toID
+	if firstID.String() > secondID.String() {
+		firstID, secondID = toID, fromID
+	}
+
+	accounts := make(map[uuid.UUID]domain.Account, 2)
+
+	lockQuery := "SELECT id,owner_name,balance,currency,created_at FROM accounts WHERE id =$1 FOR UPDATE"
+
+	for _, id := range []uuid.UUID{firstID, secondID} {
+		var acc domain.Account
+		err := tx.QueryRow(ctx, lockQuery, id).Scan(
+			&acc.Id,
+			&acc.Owner_name,
+			&acc.Balance,
+			&acc.Currency,
+			&acc.Created_at,
+		)
+
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil, domain.ErrAccountNotFound
+			}
+			return nil, err
+		}
+		accounts[id] = acc
+	}
+	sender := accounts[fromID]
+	receiver := accounts[toID]
+
+	if sender.Balance < amount {
+		return nil, domain.ErrInsufficientFunds
+	}
+
+	if sender.Currency != receiver.Currency {
+		return nil, domain.ErrInvalidTransfer
+	}
+
 	txID := uuid.New()
 	query := "INSERT INTO transactions(id,from_account_id,to_account_id,amount,status) VALUES($1,$2,$3,$4,'COMPLETED') RETURNING id,from_account_id,to_account_id,amount,status,created_at"
 	err = tx.QueryRow(ctx, query, txID, fromID, toID, amount).Scan(&txn.Id, &txn.From_account_id, &txn.To_account_id, &txn.Amount, &txn.Status, &txn.Created_at)
