@@ -3,6 +3,7 @@ package repository
 import (
 	"Payment-Ledger/internal/domain"
 	"context"
+	"encoding/json"
 	"errors"
 	"uuid"
 
@@ -84,6 +85,7 @@ func (r *PostgresRepository) TransferMoney(
 	fromID uuid.UUID,
 	toID uuid.UUID,
 	amount int64,
+	idempotencyKey string,
 ) (*domain.Transaction, error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -159,9 +161,42 @@ func (r *PostgresRepository) TransferMoney(
 	if err != nil {
 		return nil, err
 	}
+
+	if idempotencyKey != "" {
+		respBytes, err := json.Marshal(txn)
+		if err != nil {
+			return nil, err
+		}
+		idemQuery := "INSERT INTO idempotency_records(idempotency_key,response_status,response_body) VALUES($1,$2,$3)"
+		_, err = tx.Exec(ctx, idemQuery, idempotencyKey, 201, respBytes)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	//above _,err and if err!=nil is for taking money to receiver's account for account database
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
 	return &txn, nil
+}
+
+func (r *PostgresRepository) GetIdempotencyRecord(ctx context.Context, key string) (*domain.IdempotencyRecord, error) {
+	query := "SELECT idempotency_key,response_status,response_body,created_at FROM idempotency_records WHERE idempotency_key=$1"
+
+	var rec domain.IdempotencyRecord
+	err := r.pool.QueryRow(ctx, query, key).Scan(
+		&rec.Key,
+		&rec.ResponseStatus,
+		&rec.ResponseBody,
+		&rec.CreatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &rec, nil
+
 }

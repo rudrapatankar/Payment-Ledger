@@ -27,7 +27,12 @@ type LedgerRepository interface {
 		fromID uuid.UUID,
 		toID uuid.UUID,
 		amount int64,
+		idempotencyKey string,
 	) (*domain.Transaction, error)
+	GetIdempotencyRecord(
+		ctx context.Context,
+		key string,
+	) (*domain.IdempotencyRecord, error)
 }
 
 type LedgerService struct {
@@ -64,26 +69,41 @@ func (s *LedgerService) GetAccountDetails(ctx context.Context, id uuid.UUID) (*d
 	return acc, entries, nil
 }
 
-func (s *LedgerService) Transfer(ctx context.Context, fromID uuid.UUID, toID uuid.UUID, amount int64) (*domain.Transaction, error) {
+func (s *LedgerService) Transfer(ctx context.Context, fromID uuid.UUID, toID uuid.UUID, amount int64, idempotencyKey string) (*domain.Transaction, *domain.IdempotencyRecord, error) {
+
+	if idempotencyKey != "" {
+		existing, err := s.repo.GetIdempotencyRecord(ctx, idempotencyKey)
+		if err != nil {
+			return nil, nil, err
+		}
+		if existing != nil {
+			return nil, existing, nil // Cache hit: return stored status & JSON body
+		}
+	}
+
 	if amount <= 0 || fromID == toID {
-		return nil, domain.ErrInvalidTransfer
+		return nil, nil, domain.ErrInvalidTransfer
 	}
 
 	sender, err := s.repo.GetAccountByID(ctx, fromID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if sender.Balance < amount {
-		return nil, domain.ErrInsufficientFunds
+		return nil, nil, domain.ErrInsufficientFunds
 	}
 
 	receiver, err := s.repo.GetAccountByID(ctx, toID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if sender.Currency != receiver.Currency {
-		return nil, domain.ErrInvalidTransfer
+		return nil, nil, domain.ErrInvalidTransfer
 	}
 
-	return s.repo.TransferMoney(ctx, fromID, toID, amount)
+	txn, err := s.repo.TransferMoney(ctx, fromID, toID, amount, idempotencyKey)
+	if err != nil {
+		return nil, nil, err
+	}
+	return txn, nil, nil
 }

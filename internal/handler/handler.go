@@ -114,12 +114,19 @@ func (h *Handler) Transfer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	txn, err := h.svc.Transfer(r.Context(), fromID, toID, req.Amount)
+	idempotencyKey := r.Header.Get("Idempotency-Key")
+
+	txn, cached, err := h.svc.Transfer(r.Context(), fromID, toID, req.Amount, idempotencyKey)
 
 	if err != nil {
 		handleDomainError(w, err)
 		return
 	}
-
+	if cached != nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(cached.ResponseStatus)
+		_, _ = w.Write(cached.ResponseBody)
+		return
+	}
 	writeJSON(w, http.StatusCreated, txn)
 }
